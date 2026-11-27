@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>竞品筛选系统</title>
+<link rel="stylesheet" href="/web/app.css">
+</head>
+<body>
+<header class="top">
+  <a class="logo" href="#/">竞品筛选系统</a>
+  <span class="crumb" id="crumb"></span>
+  <span class="sp"></span>
+  <span class="jobpill" id="jobpill" title="查看运行日志"></span>
+</header>
+<main id="app"></main>
+<div id="drawer">
+  <div class="dh"><b id="jtitle">任务</b><span id="jstat" class="small"></span>
+    <button class="sm" id="jmin">收起</button><button class="sm" id="jclose">关闭</button></div>
+  <div class="bar"><i id="jbar" style="width:0"></i></div>
+  <pre id="jlog"></pre>
+</div>
+<div id="toast"></div>
+<script src="/web/app.js"></script>
+</body>
+</html>
