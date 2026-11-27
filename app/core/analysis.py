@@ -440,28 +440,25 @@ def sheet_key_compare(wb, months, data, sub):
 
 
 # ---------------- 商品逐月对照（每个品牌组一张）----------------
-# 一行 = 一个商品。同一个商品在不同月份可能保留了不同的子体（去重时谁的月销量稍高就留谁），
-# 也可能中途被亚马逊并到一个新父体下；只要某个月它们的父ASIN相同，就算同一个商品。
-# 每个月的父ASIN都取该月 01_汇总去重 里的原始记录，不用别的月份覆盖。
-def product_groups(months, data, g):
-    par = {}
+# 一行 = 一个父ASIN（每月的父ASIN都取该月 01_汇总去重 里的原始记录，不用别的月份覆盖）：
+# 同一父ASIN 各月保留的代表子体不同也在同一行；父ASIN 不同就是不同行。
+# 父体合并 / 拆分 / 换编号时，相关的几行在备注里互相写明（link_notes）。
+def parent_children(d):
+    if '_kids' not in d:
+        kids = {}
+        for a, pa in d['raw'].items(): kids.setdefault(pa or a, set()).add(a)
+        d['_kids'] = kids
+    return d['_kids']
 
-    def find(x):
-        par.setdefault(x, x)
-        while par[x] != x: par[x] = par[par[x]]; x = par[x]
-        return x
-    for m in months:
-        for a, pa in data[m]['raw'].items():
-            if pa and pa != a:
-                ra, rb = find(a), find(pa)
-                if ra != rb: par[ra] = rb
+
+def product_groups(months, data, g):
     groups = {}
     for i, m in enumerate(months):
         for x in data[m]['rows']:
             if x['品牌组'] != g: continue
-            k = find(x['ASIN']) if x['ASIN'] in par else x['ASIN']
-            groups.setdefault(k, {'per': [[] for _ in months], 'asins': set()})
-            groups[k]['per'][i].append(x); groups[k]['asins'].add(x['ASIN'])
+            pa = x['父ASIN'] or x['ASIN']
+            q = groups.setdefault(pa, {'parent': pa, 'per': [[] for _ in months], 'asins': set()})
+            q['per'][i].append(x); q['asins'].add(x['ASIN'])
     return list(groups.values())
 
 
@@ -490,23 +487,49 @@ def product_status(grp, months, data):
     return per, present, st
 
 
-def rep_notes(months, per, present, main, asins):
-    """代表子体 / 父ASIN 随月份变化的说明"""
-    out, by, multi = [], {}, []
-    if len(asins) > 1: out.append(f'含 {len(asins)} 个ASIN：{"、".join(sorted(asins))}')
+def rep_notes(months, per, present, main, grp):
+    """同一父体各月保留的代表子体"""
+    by = {}
     for i in present:
-        v = per[i]
-        if v.get('_多父体'): multi.append(short(months[i]))
-        elif v['ASIN'] != main: by.setdefault(v['ASIN'], []).append(short(months[i]))
-    if multi: out.append(f'{"/".join(multi)}是几个独立父体，数据为它们的合计')
-    for a, ms in by.items(): out.append(f'{"/".join(ms)}保留的代表子体是 {a}')
-    pas = []
-    for i in present:
-        v = per[i]; pa = '、'.join(sorted({x['父ASIN'] for x in v.get('_多父体', [v]) if x['父ASIN']}))
-        if pa and (not pas or pas[-1][1] != pa): pas.append((short(months[i]), pa))
-    if 1 < len(pas) <= 3: out.append('父ASIN：' + ' → '.join(f'{m}起 {pa}' for m, pa in pas))
-    elif len(pas) > 3: out.append(f'父ASIN 变过 {len(pas) - 1} 次（亚马逊多次重新归组，各月以当月数据为准）')
-    return out
+        if per[i]['ASIN'] != main: by.setdefault(per[i]['ASIN'], []).append(short(months[i]))
+    return [f'{"/".join(ms)}保留的代表子体是 {a}' for a, ms in by.items()]
+
+
+def link_notes(grps, months, data):
+    """父ASIN 变化（换编号 / 合并 / 拆分 / 并入）：跟踪每个子体每月属于哪一行，在相关的几行里互相写明"""
+    ev = {q['parent']: [] for q in grps}   # 父ASIN -> [(月份下标, 说明)]
+    seq = {}   # 子体 -> [(月份下标, 行)]
+    for q in grps:
+        for i, xs in enumerate(q['per']):
+            if xs:
+                for c in parent_children(data[months[i]]).get(q['parent'], set()) | {x['ASIN'] for x in xs}: seq.setdefault(c, []).append((i, q))
+    src, dst = {}, {}   # (行, 月) -> 来源行 / 去向行
+    for c, lst in seq.items():
+        lst.sort(key=lambda t: t[0])
+        for (j, o), (i, q) in zip(lst, lst[1:]):
+            if o is not q:
+                src.setdefault((q['parent'], i), {})[o['parent']] = o
+                dst.setdefault((o['parent'], i), {})[q['parent']] = q
+    first = {q['parent']: next(i for i, xs in enumerate(q['per']) if xs) for q in grps}
+    live = lambda o, i: bool(o['per'][i])
+    for (pa, i), S in sorted(src.items(), key=lambda t: t[0][1]):
+        m = short(months[i]); names = '、'.join(S)
+        if len(S) > 1: ev[pa].append((i, f'{m}起由父体 {names} 合并而来'))
+        else:
+            o = next(iter(S.values()))
+            if live(o, i) or len(dst[(o['parent'], i)]) > 1: ev[pa].append((i, f'{m}起从父体 {names} 拆出来'))
+            elif first[pa] == i: ev[pa].append((i, f'{m}起接替父体 {names}（亚马逊换了父ASIN）'))
+            else: ev[pa].append((i, f'{m}起父体 {names} 的子体并入这里'))
+    for (pa, i), T in sorted(dst.items(), key=lambda t: t[0][1]):
+        m = short(months[i]); names = '、'.join(T); here = next(q for q in grps if q['parent'] == pa)
+        if len(T) > 1: ev[pa].append((i, f'{m}起拆成父体 {names}（见这几行）' if not live(here, i) else f'{m}起有子体拆出去成为父体 {names}（见这几行）'))
+        else:
+            q = next(iter(T.values())); S = src[(q['parent'], i)]
+            if len(S) > 1: ev[pa].append((i, f'{m}起和 {"、".join(x for x in S if x != pa)} 合并成新父体 {names}（见该行）'))
+            elif live(here, i): ev[pa].append((i, f'{m}起有子体拆出去成为父体 {names}（见该行）'))
+            elif first[q['parent']] == i: ev[pa].append((i, f'{m}起父ASIN换成 {names}（见该行）'))
+            else: ev[pa].append((i, f'{m}起并入父体 {names}（见该行）'))
+    return {pa: [x for _, x in sorted(v, key=lambda e: e[0])] for pa, v in ev.items()}
 
 
 def sheet_products(wb, g, months, data, sub):
@@ -514,12 +537,12 @@ def sheet_products(wb, g, months, data, sub):
     mets = [('价格', '$#,##0.00'), ('月销量', '#,##0'), ('月销售额', '$#,##0'), ('组内份额', '0.0%')]
     W = 4 + 4 * n + 3
     title(ws, f'{g} 商品逐月对照（每个商品一行，看每月表现与上下架）', sub, W)
-    merge(ws, 3, 1, 3, W, '一行 = 一个商品：只要某个月父ASIN相同就算同一个商品，各月保留的代表子体不同也合在一行（见备注）；'
+    merge(ws, 3, 1, 3, W, '一行 = 一个父ASIN（按各月导出数据里的父ASIN）：同一父体各月保留的代表子体不同也在同一行；父ASIN不同就分开成不同行，父体合并 / 拆分 / 换编号在备注里写明对应哪一行；'
           '黄色底 = 当月组内销售额前 3；「本月未入选」= 当月原始数据里有、但没进最终结果；「本月未上榜」= 当月导出数据里没有它',
           size=11, color='595959', align='left', border=False, wrap=True)
     ws.row_dimensions[3].height = 36
     r = 5
-    for c, k in ((1, '主图'), (2, 'ASIN\n(最近一月代表子体)'), (3, '商品标题'), (4, '上架时间')): head(ws, r, c, k, r2=r + 1)
+    for c, k in ((1, '主图'), (2, '父ASIN\n(最近一月代表子体)'), (3, '商品标题'), (4, '上架时间')): head(ws, r, c, k, r2=r + 1)
     for i, m in enumerate(months):
         c = 5 + 4 * i; head(ws, r, c, m, fill=GCOLOR[g], c2=c + 3); ws.row_dimensions[r].height = 26
         for j, (k, _) in enumerate(mets): head(ws, r + 1, c + j, k, fill=GFILL[g], color='262626')
@@ -527,16 +550,16 @@ def sheet_products(wb, g, months, data, sub):
     for j, k in enumerate(['在售状态', f'销量变化\n(末月vs首月)', '备注']): head(ws, r, c + j, k, r2=r + 1)
     ws.row_dimensions[r + 1].height = 36
     r += 2; first = r
-    grps = product_groups(months, data, g)
+    grps = product_groups(months, data, g); lnotes = link_notes(grps, months, data)
     top3 = {m: {x['ASIN'] for x in sorted([x for x in data[m]['rows'] if x['品牌组'] == g], key=lambda x: -x['_销售额'])[:3]}
             for m in months}
     for grp in sorted(grps, key=lambda q: -sum(x['_销售额'] for xs in q['per'] for x in xs)):
         per, present, (st, sc) = product_status(grp, months, data)
         last = per[present[-1]]; a = last['ASIN']
-        cell(ws, r, 1, None); cell(ws, r, 2, a, bold=True)
+        cell(ws, r, 1, None); cell(ws, r, 2, grp['parent'] if a == grp['parent'] else f"{grp['parent']}\n子体 {a}", bold=True, wrap=True)
         cell(ws, r, 3, (last['商品标题'] or '')[:110], align='left', wrap=True, size=SZ - 2)
         cell(ws, r, 4, last['上架时间'])
-        notes = rep_notes(months, per, present, a, grp['asins']); multi_c, no_u = [], []
+        notes = lnotes[grp['parent']] + rep_notes(months, per, present, a, grp); multi_c, no_u = [], []
         for i, m in enumerate(months):
             c = 5 + 4 * i; v = per[i]
             if isinstance(v, str):
@@ -780,7 +803,7 @@ def sheet_notes(wb, months, data):
              ('Top1占比 / Top3集中度', '组内销冠（或前三）销售额 ÷ 组内销售额'),
              ('新品数(≤180天)', '上架天数 ≤ 180 的商品数'),
              ('环比', '相邻月份对比；份额类为百分点差(pp)，其余为增长率'),
-             ('商品逐月状态', '每月在售 / X月起新进 / X月起未上榜 / 仅X月 / 间断在售 / 本月未入选 / 本月未上榜；同一父体在不同月份保留的代表子体不同时合为一行（备注里写明各月代表子体和父ASIN变化）'),
+             ('商品逐月状态', '每月在售 / X月起新进 / X月起未上榜 / 仅X月 / 间断在售 / 本月未入选 / 本月未上榜；一行 = 一个父ASIN，同一父体各月保留的代表子体不同也在同一行；父ASIN不同就分成不同行，合并 / 拆分 / 换编号在备注里写明对应关系'),
              ('高亮', '黄色底 = 当月 Top3 / 重点数据；绿色 = 增长，红色 = 下降'),
              ('价格段', ' / '.join(b[2] for b in BANDS))]
     r = 4
