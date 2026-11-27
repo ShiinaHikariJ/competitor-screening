@@ -62,4 +62,11 @@
   品类\<品类>\人工判定库.json
   图片缓存\                          所有品类共用
 
+【上传到 GitHub（版本控制）】
+  仓库：https://github.com/ShiinaHikariJ/competitor-screening（公开）
+  改过代码或品类设置后，双击「上传到GitHub.bat」，输入一句改了什么（可直接回车），自动提交并上传；网络断了会自动重试。
+  - 只上传代码、bat、使用说明、品类\<品类>\config.json 和 参考图
+  - 不上传：卖家精灵原始数据、批次结果、分析报告、人工判定库、图片缓存、python\（见 .gitignore）
+  - 想找回旧版本：在 GitHub 网页上点「History」看每次改了什么
+
 【旧工具】D:\opple\excel\灯条筛选工具 保留作备用（数据各自独立，互不影响）。
